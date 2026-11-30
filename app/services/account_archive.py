@@ -4,6 +4,8 @@ ARCHIVED plus non-NULL filenames is the durable retry queue. Never clear a
 reference until unlink succeeds (or the file is already missing/shared).
 """
 import asyncio
+from calendar import monthrange
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -169,6 +171,65 @@ async def archive_session_account(
     await db.commit()
     if audit is not None:
         audit.db_outcome = "committed"
+
+
+def banned_archive_cutoff(now: datetime) -> datetime:
+    """Two calendar months ago in UTC, clamping the day at month end."""
+    if now.utcoffset() is None:
+        raise ValueError("An aware timestamp is required")
+    now = now.astimezone(timezone.utc)
+    year, month = divmod(now.year * 12 + now.month - 1 - 2, 12)
+    month += 1
+    return now.replace(
+        year=year, month=month, day=min(now.day, monthrange(year, month)[1]),
+    )
+
+
+async def archive_old_banned_accounts(
+    db: AsyncSession, *, now: datetime | None = None,
+) -> int:
+    """Archive stale BANNED rows, retaining sessions/messages and old logs.
+
+    Locks serialize with allocation and other account writers. Locked rows are
+    skipped until a later daily run. Each batch and its audit commit together;
+    file deletion is performed only afterwards by retry_archived_files.
+    """
+    cutoff = banned_archive_cutoff(now or datetime.now(timezone.utc))
+    archived = 0
+    try:
+        while True:
+            accounts = list((await db.scalars(
+                select(Account).where(
+                    Account.status == AccountStatus.BANNED,
+                    Account.updated_at < cutoff,
+                ).order_by(Account.id).limit(200)
+                .with_for_update(skip_locked=True)
+                .execution_options(populate_existing=True)
+            )).all())
+            if not accounts:
+                await db.commit()
+                return archived
+            for account in accounts:
+                previous_updated_at = account.updated_at
+                account.status = AccountStatus.ARCHIVED
+                await log_service.record(
+                    db, event="account.status", source="scheduler",
+                    account_id=account.id, user_id=account.user_id,
+                    status=AccountStatus.ARCHIVED,
+                    context={
+                        "reason": "banned_retention_expired",
+                        "retention_months": 2,
+                        "cutoff": cutoff.isoformat(),
+                        "previous_updated_at": previous_updated_at.isoformat(),
+                        "file_name": account.file_name,
+                        "profile_file_name": account.profile_file_name,
+                    }, commit=False,
+                )
+            await db.commit()
+            archived += len(accounts)
+    except (Exception, asyncio.CancelledError):
+        await db.rollback()
+        raise
 
 
 async def retry_archived_files(db: AsyncSession) -> None:

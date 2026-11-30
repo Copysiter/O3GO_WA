@@ -5,7 +5,7 @@
 
 Counts account rows, not unique files. NULL/empty file_name is reported
 separately. Deletion requires interactive y confirmation. Only scanned rows
-still BANNED and strictly older than three calendar months are deleted.
+still BANNED and strictly older than two calendar months are deleted.
 DB deletion commits before file cleanup; shared files are preserved. Profiles
 are not removed. Pause writers and take a backup before confirming deletion.
 The scan is live, not an atomic database/filesystem snapshot.
@@ -32,6 +32,7 @@ from app.utils.account_files import account_file_exists
 
 DEFAULT_UPLOAD_DIR = Path(__file__).resolve().parent / "upload" / "wa"
 BATCH_SIZE = 1000
+RETENTION_MONTHS = 2
 
 
 class ArchiveRow(NamedTuple):
@@ -54,8 +55,8 @@ class Summary:
 
 AGE_LABELS = {
     "recent": "Младше месяца",
-    "middle": "От 1 до 3 месяцев",
-    "old": "Старше 3 месяцев",
+    "middle": f"От 1 до {RETENTION_MONTHS} месяцев",
+    "old": f"Старше {RETENTION_MONTHS} месяцев",
     "future": "Дата в будущем",
     "unknown": "Дата не задана/без часового пояса",
 }
@@ -77,7 +78,7 @@ def age_group(updated_at: datetime | None, as_of: datetime) -> str:
         return "future"
     if updated_at > months_before(as_of, 1):
         return "recent"
-    if updated_at >= months_before(as_of, 3):
+    if updated_at >= months_before(as_of, RETENTION_MONTHS):
         return "middle"
     return "old"
 
@@ -186,7 +187,9 @@ class DeletionSummary:
 
 def confirm_deletion() -> bool:
     try:
-        return input("Удалить забаненные аккаунты старше 3 месяцев? [y/N]: ").strip() == "y"
+        return input(
+            f"Удалить забаненные аккаунты старше {RETENTION_MONTHS} месяцев? [y/N]: "
+        ).strip() == "y"
     except EOFError:
         return False
 
@@ -221,7 +224,7 @@ async def delete_candidates(db, directory: Path, scan: Summary, result: Deletion
 
     if scan.as_of is None:
         raise ValueError("Missing scan timestamp")
-    cutoff = months_before(scan.as_of, 3)
+    cutoff = months_before(scan.as_of, RETENTION_MONTHS)
     table = Account.__table__
     columns = table.c
     names: set[str] = set()
@@ -327,9 +330,10 @@ def print_statistics(summary: Summary) -> None:
     if summary.as_of is not None:
         print(f"Момент отсчёта (UTC): {summary.as_of.isoformat()}")
         print(f"Граница 1 месяца: {months_before(summary.as_of, 1).isoformat()}")
-        print(f"Граница 3 месяцев: {months_before(summary.as_of, 3).isoformat()}")
-    print("Используются календарные месяцы. Ровно 1 и ровно 3 месяца входят "
-          "в группу 'От 1 до 3 месяцев'.")
+        print(f"Граница {RETENTION_MONTHS} месяцев: "
+              f"{months_before(summary.as_of, RETENTION_MONTHS).isoformat()}")
+    print(f"Используются календарные месяцы. Ровно 1 и ровно {RETENTION_MONTHS} месяца входят "
+          f"в группу 'От 1 до {RETENTION_MONTHS} месяцев'.")
     print("updated_at — последнее обновление записи, НЕ обязательно дата бана.")
     print("Учитываются все забаненные аккаунты независимо от наличия архива.")
     groups = list(AGE_LABELS)
@@ -406,7 +410,7 @@ def main(argv=None) -> int:
             return 0
         print(f"\nК удалению предложено аккаунтов: {len(summary.candidates)}")
         print("Условие: status = -1 и updated_at строго раньше "
-              f"{months_before(summary.as_of, 3).isoformat()}. attempts не влияет.")
+              f"{months_before(summary.as_of, RETENTION_MONTHS).isoformat()}. attempts не влияет.")
         print("ВНИМАНИЕ: удаляются записи БД и их файлы file_name. "
               "Каскады БД могут удалить связанные сессии, сообщения и логи; "
               "ссылки устройств могут заблокировать удаление.")
