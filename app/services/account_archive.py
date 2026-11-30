@@ -5,6 +5,7 @@ reference until unlink succeeds (or the file is already missing/shared).
 """
 import asyncio
 from calendar import monthrange
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -187,6 +188,7 @@ def banned_archive_cutoff(now: datetime) -> datetime:
 
 async def archive_old_banned_accounts(
     db: AsyncSession, *, now: datetime | None = None,
+    on_batch_committed: Callable[[int], None] | None = None,
 ) -> int:
     """Archive stale BANNED rows, retaining sessions/messages and old logs.
 
@@ -227,6 +229,8 @@ async def archive_old_banned_accounts(
                 )
             await db.commit()
             archived += len(accounts)
+            if on_batch_committed is not None:
+                on_batch_committed(archived)
     except (Exception, asyncio.CancelledError):
         await db.rollback()
         raise
