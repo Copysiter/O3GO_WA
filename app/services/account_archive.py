@@ -6,6 +6,7 @@ reference until unlink succeeds (or the file is already missing/shared).
 import asyncio
 from calendar import monthrange
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -44,8 +45,18 @@ async def lock_account(db: AsyncSession, account_id: int) -> Account | None:
     )).scalar_one_or_none()
 
 
+@dataclass
+class FileCleanupStats:
+    archives_deleted: int = 0
+    profiles_deleted: int = 0
+    missing_files: int = 0
+    shared_files: int = 0
+    errors: int = 0
+
+
 async def cleanup_archived_files(
     db: AsyncSession, account_id: int, *, source: str = "ext_api",
+    stats: FileCleanupStats | None = None,
 ) -> bool:
     """Commit each file independently; leave failed references for retry."""
     complete = True
@@ -79,6 +90,16 @@ async def cleanup_archived_files(
             deleted = False
             if not shared:
                 deleted = await asyncio.to_thread(unlink_file, directory, name)
+            if stats is not None:
+                # Count actual filesystem results even if a later commit fails.
+                if shared:
+                    stats.shared_files += 1
+                elif not deleted:
+                    stats.missing_files += 1
+                elif kind == "archive":
+                    stats.archives_deleted += 1
+                else:
+                    stats.profiles_deleted += 1
             await db.execute(update(Account).where(Account.id == account_id).values(
                 **{column_name: None}, updated_at=Account.updated_at,
             ))
@@ -96,6 +117,8 @@ async def cleanup_archived_files(
             raise
         except Exception as error:
             complete = False
+            if stats is not None:
+                stats.errors += 1
             await db.rollback()
             # An audit failure must not prevent retries or the other file.
             try:
