@@ -22,6 +22,7 @@ from app.services.log import LogOperation, log_service
 
 UPLOAD_DIR = Path("upload/wa")
 PROFILE_UPLOAD_DIR = Path("upload/wa/profile")
+BANNED_RETENTION_MONTHS = 1
 
 
 def unlink_file(directory: Path, name: str) -> bool:
@@ -198,11 +199,13 @@ async def archive_session_account(
 
 
 def banned_archive_cutoff(now: datetime) -> datetime:
-    """Two calendar months ago in UTC, clamping the day at month end."""
+    """One calendar month ago in UTC, clamping the day at month end."""
     if now.utcoffset() is None:
         raise ValueError("An aware timestamp is required")
     now = now.astimezone(timezone.utc)
-    year, month = divmod(now.year * 12 + now.month - 1 - 2, 12)
+    year, month = divmod(
+        now.year * 12 + now.month - 1 - BANNED_RETENTION_MONTHS, 12,
+    )
     month += 1
     return now.replace(
         year=year, month=month, day=min(now.day, monthrange(year, month)[1]),
@@ -216,7 +219,7 @@ async def archive_old_banned_accounts(
     """Archive stale BANNED rows, retaining sessions/messages and old logs.
 
     Locks serialize with allocation and other account writers. Locked rows are
-    skipped until a later daily run. Each batch and its audit commit together;
+    skipped until a later hourly run. Each batch and its audit commit together;
     file deletion is performed only afterwards by retry_archived_files.
     """
     cutoff = banned_archive_cutoff(now or datetime.now(timezone.utc))
@@ -243,7 +246,7 @@ async def archive_old_banned_accounts(
                     status=AccountStatus.ARCHIVED,
                     context={
                         "reason": "banned_retention_expired",
-                        "retention_months": 2,
+                        "retention_months": BANNED_RETENTION_MONTHS,
                         "cutoff": cutoff.isoformat(),
                         "previous_updated_at": previous_updated_at.isoformat(),
                         "file_name": account.file_name,

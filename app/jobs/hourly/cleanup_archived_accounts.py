@@ -6,7 +6,7 @@ from app.services.account_archive import (
 )
 
 
-@registry.job(hour=0, minute=0, id="cleanup_archived_accounts",
+@registry.job(hour="*", minute=0, id="cleanup_archived_accounts",
               name="Удаление файлов архивированных аккаунтов")
 async def cleanup_archived_accounts():
     async with async_session() as db:
