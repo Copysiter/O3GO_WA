@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import IntEnum
 
 from sqlalchemy import (
-    Integer, SmallInteger, String, Text, ForeignKey, DateTime, func
+    Integer, SmallInteger, String, Text, ForeignKey, DateTime, Index, func
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -19,6 +19,15 @@ class MessageStatus(IntEnum):
 
 
 class Message(Base):
+    __table_args__ = (
+        Index(
+            "exp_dash_20261006a_message_cohort",
+            "created_at",
+            postgresql_using="btree",
+            postgresql_include=["session_id", "status"],
+        ),
+    )
+
     id: Mapped[int] = mapped_column(primary_key=True, index=True)
     session_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("session.id", ondelete="CASCADE"),
