@@ -110,7 +110,7 @@ async def process(db, names: list[str], summary: Summary, *, apply: bool) -> Non
             # Recheck both status AND filename under a lock. A concurrently
             # allocated/reuploaded account must not be archived by stale input.
             batch = (await db.execute(select(
-                Account.id, Account.status, Account.user_id,
+                Account.id, Account.status, Account.user_id, Account.geo,
                 Account.file_name, Account.profile_file_name,
             ).where(Account.id.in_(selected_ids), eligible(group))
                 .order_by(Account.id).with_for_update(skip_locked=True))).all()
@@ -124,6 +124,7 @@ async def process(db, names: list[str], summary: Summary, *, apply: bool) -> Non
                 ))
                 await log_service.record(
                     db, event="account.status", source="cli",
+                    geo=row.geo,
                     account_id=row.id, user_id=row.user_id,
                     status=AccountStatus.ARCHIVED,
                     context={"reason": "matches_cleanup",

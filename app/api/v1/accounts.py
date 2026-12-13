@@ -147,6 +147,7 @@ async def delete_account_files(
     details: dict[str, Any],
 ) -> Dict[str, Any]:
     """Queue file facts without DB access or transaction release."""
+    operation.geo = log_service.snapshot_geo(account.geo)
     result: Dict[str, Any] = {"deleted_files": [], "errors": []}
     for kind, directory, filename in (
         ("archive", UPLOAD_DIR, account.file_name),
@@ -383,6 +384,7 @@ async def create_account(
     operation = log_service.operation(
         action="account.create", user_id=current_user.id, source="api",
     )
+    operation.geo = log_service.snapshot_geo(obj_in.geo)
     request_details: dict[str, Any] = {"file_names": list(obj_in.files)}
     details = request_details
     try:
@@ -414,6 +416,7 @@ async def create_account(
             details["target"].update(_account_target(account))
             items.append(schemas.LogCreate(
                 event="account.create", source="api", account_id=account.id,
+                geo=account.geo,
                 user_id=operation.user_id, status=account.status,
                 context=log_service.operation_context(
                     operation, details=details,
@@ -470,6 +473,7 @@ async def update_account(
             )
         details = {"target": _account_target(db_obj, requested_id=id)}
         operation.account_id = db_obj.id
+        operation.geo = log_service.snapshot_geo(db_obj.geo)
         event = "account.status" if "status" in obj_in.model_dump(
             exclude_unset=True
         ) else "account.update"
@@ -477,11 +481,13 @@ async def update_account(
         account = await crud.account.update(
             db=db, db_obj=db_obj, obj_in=obj_in, commit=False
         )
+        operation.geo = log_service.snapshot_geo(account.geo)
         operation.stage = "audit_success"
         await log_service.record(
             db,
             event=event,
             source="api",
+            geo=account.geo,
             account_id=account.id,
             user_id=operation.user_id,
             status=account.status,
@@ -533,6 +539,7 @@ async def read_account_summary(
         account, stats = result
         details = {"target": _account_target(account, requested_id=id)}
         operation.account_id = account.id
+        operation.geo = log_service.snapshot_geo(account.geo)
         operation.stage = "prepare_response"
         now = datetime.now(timezone.utc)
         account_status = int(account.status)
@@ -730,6 +737,7 @@ async def delete_account(
             )
 
         details = {"target": _account_target(account, requested_id=id)}
+        operation.geo = log_service.snapshot_geo(account.geo)
         operation.stage = "prepare_response"
         response = schemas.Account.model_validate(account)
         # Files precede DELETE; independent writers wait for the boundary.
@@ -770,6 +778,7 @@ async def delete_account(
         operation.stage = "audit_success"
         await log_service.record(
             db, event="account.delete", source="api",
+            geo=operation.geo,
             user_id=operation.user_id,
             account_id=None, session_id=None, message_id=None,
             context=log_service.operation_context(operation, details=details),
@@ -832,6 +841,7 @@ async def delete_accounts(
             if id in seen:
                 continue
             seen.add(id)
+            operation.geo = None
             details = {"target": {
                 "requested_account_id": id, "request_index": index,
             }}
@@ -847,6 +857,7 @@ async def delete_accounts(
             details = {"target": _account_target(
                 account, requested_id=id, request_index=index,
             )}
+            operation.geo = log_service.snapshot_geo(account.geo)
             operation.stage = "prepare_response"
             response = schemas.Account.model_validate(account)
             file_deletion_result = await delete_account_files(
@@ -866,6 +877,7 @@ async def delete_accounts(
             operation.stage = "audit_success"
             await log_service.record(
                 db, event="account.delete", source="api",
+                geo=operation.geo,
                 user_id=operation.user_id,
                 account_id=None, session_id=None, message_id=None,
                 context=log_service.operation_context(
@@ -878,6 +890,7 @@ async def delete_accounts(
 
         # Commit/log failures describe the whole request, not the last item.
         details = request_details
+        operation.geo = None
         operation.stage = "commit"
         operation.db_outcome = "unknown"
         await db.commit()

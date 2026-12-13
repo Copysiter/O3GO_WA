@@ -267,6 +267,7 @@ async def _set_account_hash(
         session,
         event='account.update',
         source='ext_api',
+        geo=updated_account.geo,
         account_id=updated_account.id,
         user_id=user_id,
         status=updated_account.status,
@@ -314,6 +315,7 @@ async def upload_archive(
     audit = log_service.operation(
         action="account.upload", user_id=actor_id, source="ext_api",
     )
+    audit.geo = log_service.snapshot_geo(obj_in.geo)
     before: dict[str, Any] | None = None
     requested: dict[str, Any] | None = None
     returned: dict[str, Any] | None = None
@@ -367,6 +369,7 @@ async def upload_archive(
             db=session, number=obj_in.number, user_id=actor_id
         )
         if before is not None:
+            audit.geo = log_service.snapshot_geo(before.get("geo"))
             if before["status"] == AccountStatus.ARCHIVED:
                 raise HTTPException(status_code=409, detail="Account is archived")
             audit.account_id = before["id"]
@@ -451,11 +454,13 @@ async def upload_archive(
         if before is None:
             audit.new_account_id = account_values["id"]
 
+        audit.geo = log_service.snapshot_geo(account_values.get("geo"))
         set_stage("audit")
         await log_service.record(
             session,
             event=f"account.{branch}",
             source="ext_api",
+            geo=account_values.get("geo"),
             account_id=account_values["id"],
             user_id=actor_id,
             status=account_values.get("status"),
@@ -708,6 +713,7 @@ async def get_account(
                 session,
                 event="account.status",
                 source="ext_api",
+                geo=account.geo,
                 account_id=account.id,
                 user_id=user.id,
                 status=account.status,

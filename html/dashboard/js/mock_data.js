@@ -12,6 +12,38 @@
         'accountFileDeleteErrors', 'accountFileUploadErrors', 'closed'
     ];
 
+    var GEO_VALUES = ['RU', 'KZ', 'UZ', null];
+
+    function readGeo(options) {
+        var geo = options.geo === undefined ? null : options.geo;
+        var missing = options.geoMissing === undefined ? false : options.geoMissing;
+        if (typeof missing !== 'boolean' ||
+                (geo !== null && (typeof geo !== 'string' || !geo.length ||
+                    Array.from(geo).length > 32 || geo.indexOf('\u0000') !== -1)) ||
+                (geo !== null && missing)) {
+            throw new RangeError('Некорректный GEO-фильтр.');
+        }
+        return { geo: geo, geoMissing: missing };
+    }
+
+    function matchesGeo(value, selection) {
+        if (selection.geoMissing) return value === null;
+        return selection.geo === null || selection.geo === value;
+    }
+
+    function historicalGeo(userId, date, hour) {
+        return GEO_VALUES[hash(JSON.stringify([userId, date, hour, 'geo'])) % GEO_VALUES.length];
+    }
+
+    function currentGeo(userId) {
+        return GEO_VALUES[hash(JSON.stringify([userId, 'geo-live'])) % GEO_VALUES.length];
+    }
+
+    function geos(options) {
+        resolveScope(options);
+        return { values: GEO_VALUES.filter(function (value) { return value !== null; }) };
+    }
+
     function createUsers(currentUser) {
         if (!currentUser || typeof currentUser !== 'object' ||
                 Array.isArray(currentUser)) {
@@ -133,7 +165,7 @@
         return counts;
     }
 
-    function rangeCounts(start, end, users) {
+    function rangeCounts(start, end, users, geo) {
         var totals = metrics(0);
         if (start === end) return totals;
         // Numeric bounds also allow the comparison range to precede 1900.
@@ -142,17 +174,21 @@
             var from = Math.max(start, time) - time;
             var to = Math.min(end, time + HOUR) - time;
             users.forEach(function (user) {
-                add(totals, hourCounts(user.id, date.toISOString().slice(0, 10),
-                    date.getUTCHours(), from, to));
+                var day = date.toISOString().slice(0, 10);
+                var hour = date.getUTCHours();
+                if (matchesGeo(historicalGeo(user.id, day, hour), geo)) {
+                    add(totals, hourCounts(user.id, day, hour, from, to));
+                }
             });
         }
         return totals;
     }
 
-    function liveSnapshot(users, now) {
+    function liveSnapshot(users, now, geo) {
         // Live state depends on the current UTC hour, not the selected report date.
         var live = { available: 0, active: 0, paused: 0, banned: 0 };
         users.forEach(function (user) {
+            if (!matchesGeo(currentGeo(user.id), geo)) return;
             var seed = hash(JSON.stringify([user.id, now.toISOString().slice(0, 13), 'live']));
             live.available += 50 + seed % 81;
             live.active += 10 + (seed >>> 8) % 31;
@@ -186,11 +222,12 @@
 
     function live(options) {
         var scope = resolveScope(options);
-        return liveSnapshot(scope.selected, options.now);
+        return liveSnapshot(scope.selected, options.now, readGeo(options));
     }
 
     function build(options) {
         var scope = resolveScope(options);
+        var geo = readGeo(options);
         var start = parseInstant(options.startAt);
         var endAt = options.endAt === undefined ? null : options.endAt;
         var end = endAt === null ? options.now.getTime() : parseInstant(endAt);
@@ -214,7 +251,7 @@
                     fromAt: new Date(Math.max(start, bucket)).toISOString(),
                     toAt: new Date(Math.min(end, bucket + step)).toISOString(),
                     label: step === HOUR ? key.slice(11, 16) : key.slice(8, 10) + '.' + key.slice(5, 7)
-                }, rangeCounts(Math.max(start, bucket), Math.min(end, bucket + step), scope.selected));
+                }, rangeCounts(Math.max(start, bucket), Math.min(end, bucket + step), scope.selected, geo));
                 trend.push(point);
                 add(totals, point);
             }
@@ -234,14 +271,14 @@
             generatedAt: options.now.toISOString(),
             granularity: step === HOUR ? 'hour' : 'day',
             totals: totals,
-            previous: rangeCounts(start - duration, start, scope.selected),
+            previous: rangeCounts(start - duration, start, scope.selected, geo),
             comparison: { startAt: new Date(start - duration).toISOString(), endAt: options.startAt },
             trend: trend,
             coverage: coverage
         };
     }
 
-    var api = { createUsers: createUsers, build: build, addMonth: addMonth, live: live };
+    var api = { createUsers: createUsers, build: build, addMonth: addMonth, live: live, geos: geos };
     if (typeof module === 'object' && module.exports) module.exports = api;
     if (window) window.DashboardMock = api;
 }(typeof window === 'undefined' ? null : window));

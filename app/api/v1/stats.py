@@ -14,6 +14,7 @@ from app import deps
 from app.core.logger import E, logger
 from app.models import User
 from app.schemas.stats import (
+    StatsGeoOptions, StatsGeoQuery,
     StatsLive, StatsLiveQuery, StatsSummary, StatsSummaryQuery,
 )
 from app.services.stats import (
@@ -75,6 +76,26 @@ router = APIRouter(route_class=_StatsRoute)
 
 
 @router.get(
+    "/geo", response_model=StatsGeoOptions, response_model_by_alias=True,
+)
+async def get_geo_options(
+    *,
+    query: Annotated[StatsGeoQuery, Query()],
+    db: AsyncSession = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_active_user),
+) -> StatsGeoOptions:
+    """List historical/current GEO values within the authorized user scope."""
+    try:
+        return await stats_service.get_geo_options(
+            db, current_user=current_user, query=query,
+        )
+    except StatsScopeDeniedError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from None
+    except StatsUserNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from None
+
+
+@router.get(
     "/summary", response_model=StatsSummary, response_model_by_alias=True,
 )
 async def get_summary(
@@ -88,7 +109,7 @@ async def get_summary(
     Administrators may select any user or omit user_id for all users.
     Example: ?start_at=2026-09-01T00:00:00Z&end_at=2026-09-02T00:00:00Z.
     All event groups use log.user_id, not current account ownership.
-    First confirmations are found within the selected user's log history.
+    First confirmations are found within the selected user/GEO log history.
     Counts describe retained events, not completeness of audit collection.
     Coverage dates are null; error counts with missing operation IDs are null.
     """

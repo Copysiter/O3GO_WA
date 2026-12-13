@@ -64,9 +64,12 @@ async def _update_session_status(
         )
 
     audit.account_id = session.account_id
+    audit.geo = log_service.snapshot_geo(session.account.geo)
     audit.session_id = session.id
     audit.stage = "lookup_account"
     account = await lock_account(db, session.account_id)
+    if account is not None:
+        audit.geo = log_service.snapshot_geo(account.geo)
     if not account or account.number != number:
         audit.error_code = "account_mismatch"
         raise HTTPException(
@@ -149,6 +152,7 @@ async def _update_session_status(
             schemas.LogCreate(
                 event="session.status",
                 source="ext_api",
+                geo=account.geo,
                 account_id=account.id,
                 session_id=session.id,
                 user_id=user_id,
@@ -157,6 +161,7 @@ async def _update_session_status(
             schemas.LogCreate(
                 event="account.status",
                 source="ext_api",
+                geo=account.geo,
                 account_id=account.id,
                 session_id=session.id,
                 user_id=user_id,
@@ -252,6 +257,8 @@ async def start_session(
         )
         if account:
             account = await lock_account(db, account.id)
+            if account is not None:
+                audit.geo = log_service.snapshot_geo(account.geo)
             if account is None or account.status == AccountStatus.ARCHIVED:
                 raise HTTPException(status_code=409, detail="Account is archived")
             audit.account_id = account.id
@@ -302,6 +309,7 @@ async def start_session(
                 db=db, obj_in=obj_in, commit=False,
             )
             audit.new_account_id = account.id
+            audit.geo = log_service.snapshot_geo(account.geo)
             closed_sessions = []
 
         # Создаём новую сессию
@@ -330,6 +338,7 @@ async def start_session(
             schemas.LogCreate(
                 event=account_event,
                 source="ext_api",
+                geo=account.geo,
                 account_id=account.id,
                 session_id=session.id,
                 user_id=user.id,
@@ -338,6 +347,7 @@ async def start_session(
             schemas.LogCreate(
                 event="session.create",
                 source="ext_api",
+                geo=account.geo,
                 account_id=account.id,
                 session_id=session.id,
                 user_id=user.id,
@@ -348,6 +358,7 @@ async def start_session(
             schemas.LogCreate(
                 event="session.status",
                 source="ext_api",
+                geo=account.geo,
                 account_id=closed_session.account_id,
                 session_id=closed_session.id,
                 user_id=user.id,

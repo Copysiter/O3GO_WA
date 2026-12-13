@@ -34,12 +34,12 @@ async def close_inactive_sessions():
                     commit=False,
                     returning="object"
                 )
-                owners = await account.get_owner_ids(
+                refs = await account.get_audit_refs(
                     db,
                     account_ids=list({s.account_id for s in updated_sessions})
                 )
                 for item in updated_sessions:
-                    if owners.get(item.account_id) is None:
+                    if refs.get(item.account_id, (None, None))[0] is None:
                         raise RuntimeError(
                             f"Owner not found for session {item.id}, "
                             f"account {item.account_id}"
@@ -52,7 +52,8 @@ async def close_inactive_sessions():
                             source="scheduler",
                             account_id=item.account_id,
                             session_id=item.id,
-                            user_id=owners[item.account_id],
+                            user_id=refs[item.account_id][0],
+                            geo=refs[item.account_id][1],
                             status=item.status
                         )
                         for item in updated_sessions

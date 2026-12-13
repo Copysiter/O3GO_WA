@@ -56,10 +56,20 @@
                                 <span class="dashboard-filter-label">Область данных</span>
                                 <span class="dashboard-own-label">Только мои данные</span>
                             </div>
+                            <div id="dashboard-geo-filter" class="dashboard-filter">
+                                <label for="dashboard-geo">GEO</label>
+                                <input id="dashboard-geo" aria-describedby="dashboard-geo-help" />
+                                <span id="dashboard-geo-state" class="dashboard-filter-help" role="status"></span>
+                                <div id="dashboard-geo-error" class="dashboard-filter-error" role="alert" hidden>
+                                    <span></span>
+                                    <button id="dashboard-geo-retry" type="button">Повторить</button>
+                                </div>
+                            </div>
                             <div class="dashboard-filter dashboard-filter-action">
                                 <button id="dashboard-apply" type="button">Применить</button>
                             </div>
                             <p id="dashboard-range-help" class="dashboard-filter-help">Без окончания — до текущего момента. Максимальный период — один календарный месяц. Окончание не включается в период.</p>
+                            <p id="dashboard-geo-help" class="dashboard-filter-help">GEO применяется к истории и блоку «Сейчас». История использует GEO события, «Сейчас» — текущее GEO аккаунта. Старые события без GEO доступны в «Все GEO» и «Без GEO».</p>
                             <p id="dashboard-scope-help" class="dashboard-filter-help">История — по пользователю, записанному в журнале. «Сейчас» — по текущему владельцу аккаунта. Эти области могут различаться. Анонимные административные файловые события (log.user_id = NULL) видны только администратору при выборе «Все пользователи»; в срез выбранного пользователя они не входят.</p>
                         </section>
                         <div id="dashboard-error" class="dashboard-error" role="alert" hidden></div>
@@ -75,7 +85,7 @@
                                 </div>
                                 <span id="dashboard-comparison" class="dashboard-period-note"></span>
                             </div>
-                            <p id="dashboard-history-note" class="dashboard-panel-footnote">Статистика рассчитана по сохранённым событиям журнала и записанному в них пользователю (log.user_id). 0 — нет записанных событий; это не гарантирует отсутствия активности в прошлом или полноты исторического учёта. Старые периоды не дополняются файловыми событиями задним числом. Первые подтверждения сообщений определяются в истории выбранного пользователя, а для всех пользователей — во всей истории.</p>
+                            <p id="dashboard-history-note" class="dashboard-panel-footnote">Статистика рассчитана по сохранённым событиям журнала и записанному в них пользователю (log.user_id). 0 — нет записанных событий; это не гарантирует отсутствия активности в прошлом или полноты исторического учёта. Старые периоды не дополняются файловыми событиями задним числом. GEO старых событий не восстанавливается. Первые подтверждения сообщений определяются внутри выбранной области пользователя и GEO.</p>
                             <div id="dashboard-coverage" class="dashboard-notice" role="status" hidden></div>
                             <div id="dashboard-metrics" class="dashboard-metrics"></div>
                         </section>

@@ -174,7 +174,8 @@
 }
 
 .dashboard-filter .k-datetimepicker,
-#dashboard-user-filter .k-dropdownlist {
+#dashboard-user-filter .k-dropdownlist,
+#dashboard-geo-filter .k-dropdownlist {
     width: 246px;
     max-width: 100%;
 }
@@ -192,12 +193,14 @@
     line-height: 1.6;
 }
 
-#dashboard-options-state {
+#dashboard-options-state,
+#dashboard-geo-state {
     display: block;
     margin-top: 6px;
 }
 
-#dashboard-options-state:empty {
+#dashboard-options-state:empty,
+#dashboard-geo-state:empty {
     display: none;
 }
 

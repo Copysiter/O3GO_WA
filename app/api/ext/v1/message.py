@@ -84,6 +84,7 @@ async def create_message(
             db,
             event="message.create",
             source="ext_api",
+            geo=session.account.geo,
             account_id=session.account_id,
             session_id=session.id,
             message_id=message.id,
@@ -135,6 +136,7 @@ async def update_message_status(
                 detail=f"Message with id={id} not found",
             )
         account_id = message.session.account_id
+        account_geo = message.session.account.geo
         new_status = getattr(
             MessageStatus, status.upper(), message.status
         )
@@ -149,6 +151,7 @@ async def update_message_status(
             db,
             event="message.status",
             source="ext_api",
+            geo=account_geo,
             account_id=account_id,
             session_id=message.session_id,
             message_id=message.id,

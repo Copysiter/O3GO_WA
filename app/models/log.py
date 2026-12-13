@@ -33,6 +33,9 @@ class Log(Base):
     status: Mapped[str] = mapped_column(
         String(32), nullable=True, index=True
     )
+    geo: Mapped[str | None] = mapped_column(
+        String(32), nullable=True, index=True
+    )
     context: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
     )

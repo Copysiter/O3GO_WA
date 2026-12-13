@@ -67,6 +67,7 @@ async def cleanup_archived_files(
     ):
         name = None
         owner_id = None
+        geo = None
         operation_id = str(uuid4())
         try:
             account = await lock_account(db, account_id)
@@ -74,6 +75,7 @@ async def cleanup_archived_files(
                 await db.rollback()
                 return False
             owner_id = account.user_id
+            geo = account.geo
             name = getattr(account, column_name)
             if not name:
                 if name is not None:
@@ -106,6 +108,7 @@ async def cleanup_archived_files(
             ))
             await log_service.record(
                 db, event="account.file.delete", source=source,
+                geo=geo,
                 account_id=account_id, user_id=owner_id,
                 context={"operation_id": operation_id,
                          "file_kind": kind, "file_name": name,
@@ -125,6 +128,7 @@ async def cleanup_archived_files(
             try:
                 await log_service.record(
                     db, event="account.file.delete.error", source=source,
+                    geo=geo,
                     account_id=account_id, user_id=owner_id,
                     context={"operation_id": operation_id,
                              "file_kind": kind, "file_name": name,
@@ -147,6 +151,8 @@ async def archive_session_account(
     account = await lock_account(db, current.account_id)
     if account is None or account.user_id != user_id:
         raise HTTPException(404, "Session not found")
+    if audit is not None:
+        audit.geo = log_service.snapshot_geo(account.geo)
     if account.number != number:
         raise HTTPException(400, "Account mismatch for provided session id and number")
     await db.refresh(current)
@@ -168,12 +174,14 @@ async def archive_session_account(
     if current.status != SessionStatus.BANNED:
         await log_service.record(
             db, event="session.status", source="ext_api",
+            geo=account.geo,
             account_id=account.id, session_id=current.id, user_id=user_id,
             status=SessionStatus.BANNED,
         )
     if account.status != AccountStatus.BANNED:
         await log_service.record(
             db, event="account.status", source="ext_api",
+            geo=account.geo,
             account_id=account.id, session_id=current.id, user_id=user_id,
             status=AccountStatus.BANNED,
         )
@@ -185,6 +193,7 @@ async def archive_session_account(
     await db.flush()
     await log_service.record(
         db, event="account.status", source="ext_api",
+        geo=account.geo,
         account_id=account.id, session_id=current.id, user_id=user_id,
         status=AccountStatus.ARCHIVED,
         context={"reason": "confirmed_ban", "file_name": account.file_name,
@@ -242,6 +251,7 @@ async def archive_old_banned_accounts(
                 account.status = AccountStatus.ARCHIVED
                 await log_service.record(
                     db, event="account.status", source="scheduler",
+                    geo=account.geo,
                     account_id=account.id, user_id=account.user_id,
                     status=AccountStatus.ARCHIVED,
                     context={

@@ -41,8 +41,30 @@ class StatsModel(BaseModel):
     )
 
 
-class StatsLiveQuery(StatsModel):
+class StatsGeoQuery(StatsModel):
     user_id: StatsUserId | None = None
+
+
+class StatsGeoFilter(StatsModel):
+    geo: str | None = Field(None, min_length=1, max_length=32)
+    geo_missing: bool = False
+
+    @field_validator("geo")
+    @classmethod
+    def validate_geo(cls, value: str | None) -> str | None:
+        if value is not None and "\x00" in value:
+            raise ValueError("GEO cannot contain a null character")
+        return value
+
+    @model_validator(mode="after")
+    def validate_geo_selection(self) -> Self:
+        if self.geo is not None and self.geo_missing:
+            raise ValueError("geo and geo_missing cannot be used together")
+        return self
+
+
+class StatsLiveQuery(StatsGeoQuery, StatsGeoFilter):
+    pass
 
 
 class StatsSummaryQuery(StatsLiveQuery):
@@ -59,7 +81,7 @@ class StatsSummaryQuery(StatsLiveQuery):
         return value
 
 
-class StatsScope(StatsModel):
+class StatsScope(StatsGeoFilter):
     user_id: StatsUserId | None
     mode: Literal["all", "user"]
     label: str = Field(min_length=1)
@@ -69,6 +91,11 @@ class StatsScope(StatsModel):
         if (self.mode == "all") != (self.user_id is None):
             raise ValueError("Only an all-user scope can have a null user ID")
         return self
+
+
+class StatsGeoOptions(StatsModel):
+    scope: StatsScope
+    values: list[str]
 
 
 class StatsComparison(StatsModel):

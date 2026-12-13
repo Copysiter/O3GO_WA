@@ -18,6 +18,9 @@ class LogBase(BaseModel):
     message_id: int | None = Field(None, description="ID сообщения")
     user_id: int | None = Field(None, description="ID пользователя")
     status: str | None = Field(None, description="Текущий статус")
+    geo: str | None = Field(
+        None, max_length=32, description="GEO аккаунта на момент события"
+    )
     context: dict[str, Any] = Field(
         default_factory=dict, description="Дополнительный контекст события"
     )

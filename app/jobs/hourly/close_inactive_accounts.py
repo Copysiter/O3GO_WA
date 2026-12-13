@@ -44,6 +44,7 @@ async def close_inactive_accounts():
                         LogCreate(
                             event="account.status",
                             source="scheduler",
+                            geo=item.geo,
                             account_id=item.id,
                             user_id=item.user_id,
                             status=item.status

@@ -15,7 +15,7 @@
         auth: 'Требуется повторный вход в систему.',
         forbidden: 'Нет доступа к выбранной области данных.',
         not_found: 'Выбранный пользователь не найден.',
-        validation: 'Проверьте период и выбранного пользователя.',
+        validation: 'Проверьте период, пользователя и GEO.',
         unavailable: 'Статистика временно недоступна. Повторите запрос позже.',
         network: 'Не удалось связаться с сервером.',
         timeout: 'Время ожидания ответа сервера истекло.',
@@ -124,8 +124,28 @@
             throw new RangeError('Период не может превышать один календарный месяц.');
         }
         // Demo IDs are allowed here; only the real transport validates user IDs.
+        var geo = validateGeo(query);
         return { startAt: start.iso, endAt: end ? end.iso : null,
-            userId: query.userId === undefined ? null : query.userId };
+            userId: query.userId === undefined ? null : query.userId,
+            geo: geo.geo, geoMissing: geo.geoMissing };
+    }
+
+    function validateGeo(query) {
+        var geo = query.geo === undefined ? null : query.geo;
+        var missing = query.geoMissing === undefined ? false : query.geoMissing;
+        if (typeof missing !== 'boolean' ||
+                (geo !== null && (typeof geo !== 'string' || !geo.length ||
+                    Array.from(geo).length > 32 || geo.indexOf('\u0000') !== -1)) ||
+                (geo !== null && missing)) {
+            throw new RangeError('Укажите одно GEO или выберите «Без GEO».');
+        }
+        return { geo: geo, geoMissing: missing };
+    }
+
+    function geoLabel(query) {
+        var selection = validateGeo(query);
+        return selection.geoMissing ? 'Без GEO' :
+            selection.geo === null ? 'Все GEO' : 'GEO: ' + selection.geo;
     }
 
     function dateValue(value, nullable) {
@@ -155,7 +175,16 @@
             try { id = userId(raw.user_id); }
             catch (error) { throw new ApiError('protocol', 200); }
         }
-        return { userId: id, mode: raw.mode, label: raw.label };
+        requireShape(Object.prototype.hasOwnProperty.call(raw, 'geo') &&
+            typeof raw.geo_missing === 'boolean');
+        var geo;
+        try {
+            geo = validateGeo({ geo: raw.geo, geoMissing: raw.geo_missing });
+        } catch (error) {
+            throw new ApiError('protocol', 200);
+        }
+        return { userId: id, mode: raw.mode, label: raw.label,
+            geo: geo.geo, geoMissing: geo.geoMissing };
     }
 
     function mapCoverage(raw) {
@@ -195,7 +224,7 @@
         return {
             startAt: dateValue(raw.start_at), endAt: dateValue(raw.end_at, true),
             effectiveEndAt: dateValue(raw.effective_end_at), generatedAt: dateValue(raw.generated_at),
-            granularity: raw.granularity, scope: scope, scopeLabel: scope.label,
+            granularity: raw.granularity, scope: scope, scopeLabel: scope.label + ' · ' + geoLabel(scope),
             totals: mapMetrics(raw.totals), previous: mapMetrics(raw.previous),
             comparison: { startAt: dateValue(raw.comparison.start_at), endAt: dateValue(raw.comparison.end_at) },
             trend: trend,
@@ -210,7 +239,7 @@
     function mapLive(raw) {
         requireShape(isObject(raw));
         var scope = mapScope(raw.scope);
-        var result = { asOf: dateValue(raw.as_of), scope: scope, scopeLabel: scope.label,
+        var result = { asOf: dateValue(raw.as_of), scope: scope, scopeLabel: scope.label + ' · ' + geoLabel(scope),
             available: count(raw.available), active: count(raw.active), paused: count(raw.paused),
             banned: count(raw.banned), total: count(raw.total), other: count(raw.other) };
         requireShape(result.total === result.available + result.active + result.paused + result.banned + result.other);
@@ -226,6 +255,21 @@
             catch (error) { throw new ApiError('protocol', 200); }
             return { id: String(id), name: item.text };
         });
+    }
+
+    function mapGeoOptions(raw) {
+        requireShape(isObject(raw) && Array.isArray(raw.values));
+        var scope = mapScope(raw.scope);
+        requireShape(scope.geo === null && scope.geoMissing === false);
+        var seen = Object.create(null);
+        var values = raw.values.map(function (value) {
+            requireShape(typeof value === 'string' && value.length > 0 &&
+                Array.from(value).length <= 32 && value.indexOf('\u0000') === -1 &&
+                !Object.prototype.hasOwnProperty.call(seen, value));
+            seen[value] = true;
+            return value;
+        });
+        return { scope: scope, values: values };
     }
 
     function readAuth(getToken) {
@@ -316,6 +360,11 @@
                         selected = userId(query.userId);
                         data.user_id = selected;
                     }
+                    if (kind === 'summary' || kind === 'live') {
+                        var geo = validateGeo(query);
+                        if (geo.geo !== null) data.geo = geo.geo;
+                        if (geo.geoMissing) data.geo_missing = true;
+                    }
                 }
             } catch (error) {
                 finish(new ApiError(error instanceof RangeError ? 'validation' : 'auth', 0));
@@ -323,7 +372,8 @@
             }
             var expectedId = auth.isAdmin ? selected : auth.userId;
             var path = kind === 'users' ? '/api/v1/options/user' : '/api/v1/stats/' + kind;
-            var mapper = kind === 'users' ? mapUsers : (kind === 'summary' ? mapSummary : mapLive);
+            var mapper = kind === 'users' ? mapUsers : kind === 'geo' ? mapGeoOptions :
+                (kind === 'summary' ? mapSummary : mapLive);
             try {
                 xhr = ajax({ url: baseUrl + path, type: 'GET', dataType: 'json', timeout: 20000,
                     global: false, headers: { Accept: 'application/json', Authorization: auth.authorization }, data: data });
@@ -340,6 +390,11 @@
                             return user.id === String(auth.userId);
                         }) : value.scope.userId === expectedId && value.scope.mode === (expectedId === null ? 'all' : 'user');
                         if (!matches) throw new ApiError('scope_mismatch', status);
+                        if ((kind === 'summary' || kind === 'live') &&
+                                (value.scope.geo !== (data.geo === undefined ? null : data.geo) ||
+                                value.scope.geoMissing !== (data.geo_missing === true))) {
+                            throw new ApiError('scope_mismatch', status);
+                        }
                         if (kind === 'summary' && (value.startAt !== data.start_at ||
                                 value.endAt !== (data.end_at || null) ||
                                 (value.endAt !== null && value.effectiveEndAt !== value.endAt))) {
@@ -361,11 +416,13 @@
         }
         return { summary: function (query) { return request('summary', query); },
             live: function (query) { return request('live', query); },
+            geos: function (query) { return request('geo', query); },
             users: function () { return request('users'); } };
     }
 
     var api = { create: create, validateRange: validateRange, mapSummary: mapSummary,
-        mapLive: mapLive, mapUsers: mapUsers, ApiError: ApiError };
+        mapLive: mapLive, mapUsers: mapUsers, mapGeoOptions: mapGeoOptions,
+        validateGeo: validateGeo, geoLabel: geoLabel, ApiError: ApiError };
     if (typeof module === 'object' && module.exports) module.exports = api;
     if (window) window.DashboardApi = api;
 }(typeof window === 'undefined' ? null : window));

@@ -42,6 +42,7 @@ class _QueuedEvent:
     source: LogSource
     user_id: int | None
     account_id: int | None
+    geo: str | None
     operation_id: str
     action: LogAction
     stage: str
@@ -63,6 +64,7 @@ class LogOperation:
     db_outcome: LogOutcome = "not_committed"
     error_code: str = "operation_failed"
     account_id: int | None = None
+    geo: str | None = None
     session_id: int | None = None
     new_account_id: int | None = None
     new_session_id: int | None = None
@@ -77,6 +79,13 @@ class LogOperation:
 
 class LogService:
     """Persist domain events and isolate best-effort operation error audits."""
+
+    @staticmethod
+    def snapshot_geo(value: Any) -> str | None:
+        """Snapshot available GEO, including invalid upload/error inputs."""
+        if not isinstance(value, str) or not value or len(value) > 32:
+            return None
+        return None if "\x00" in value else value
 
     _UPLOAD_PARAMETER_FIELDS = (
         "number", "type", "limit", "cooldown", "geo",
@@ -147,6 +156,7 @@ class LogService:
             if isinstance(item, BaseModel) else dict(item)
         # Multi-row INSERT needs the account_id key in every item.
         data.setdefault("account_id", None)
+        data["geo"] = self.snapshot_geo(data.get("geo"))
         if "status" in data:
             data["status"] = self._normalize_status(
                 data.get("event", ""), data["status"]
@@ -159,6 +169,7 @@ class LogService:
         *,
         event: str,
         source: str,
+        geo: str | None,
         account_id: int | None = None,
         session_id: int | None = None,
         message_id: int | None = None,
@@ -171,6 +182,7 @@ class LogService:
         obj_in = schemas.LogCreate(
             event=event,
             source=source,
+            geo=self.snapshot_geo(geo),
             account_id=account_id,
             session_id=session_id,
             message_id=message_id,
@@ -185,6 +197,7 @@ class LogService:
         *,
         event: str,
         source: str,
+        geo: str | None,
         account_id: int | None = None,
         session_id: int | None = None,
         message_id: int | None = None,
@@ -198,6 +211,7 @@ class LogService:
                 db,
                 event=event,
                 source=source,
+                geo=geo,
                 account_id=account_id,
                 session_id=session_id,
                 message_id=message_id,
@@ -304,7 +318,8 @@ class LogService:
             account_id = None
         operation._events.append(_QueuedEvent(
             event=event, source=operation.source, user_id=operation.user_id,
-            account_id=account_id, operation_id=operation.operation_id,
+            account_id=account_id, geo=cls.snapshot_geo(operation.geo),
+            operation_id=operation.operation_id,
             action=operation.action, stage=stage,
             db_outcome=operation.db_outcome,
             context_json=json.dumps(
@@ -660,7 +675,7 @@ class LogService:
                 # await. Its unknown commit is consumed once, never retried.
                 await asyncio.create_task(self.record_independent(
                     event=fact.event, source=fact.source, user_id=fact.user_id,
-                    account_id=fact.account_id, context=context,
+                    account_id=fact.account_id, geo=fact.geo, context=context,
                 ))
                 confirmed = True
             except (Exception, asyncio.CancelledError) as journal_error:
@@ -793,7 +808,7 @@ class LogService:
                     or f"{operation.action.split('.', 1)[0]}.error",
                     source=operation.source, user_id=operation.user_id,
                     account_id=account_id, session_id=session_id,
-                    context=context,
+                    geo=operation.geo, context=context,
                 )
                 confirmed = True
             except (Exception, asyncio.CancelledError) as journal_error:

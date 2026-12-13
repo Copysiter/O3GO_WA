@@ -78,10 +78,10 @@ class AccountCRUD(
                 db.expunge(stale)
         return deleted_id
 
-    async def get_owner_ids(
+    async def get_audit_refs(
         self, db: AsyncSession, *, account_ids: Sequence[int]
-    ) -> dict[int, int]:
-        """Read current scalar owners in one query, without relationships."""
+    ) -> dict[int, tuple[int, str | None]]:
+        """Read owner/GEO snapshots in one query, without relationships."""
         ids = sorted(set(account_ids))
         if not ids:
             return {}
@@ -89,11 +89,11 @@ class AccountCRUD(
         # One array bind also supports batches above asyncpg's argument limit.
         owner_ids = bindparam("account_ids", value=ids, type_=ARRAY(Integer))
         result = await db.execute(
-            select(columns.id, columns.user_id).where(
+            select(columns.id, columns.user_id, columns.geo).where(
                 columns.id == any_(owner_ids)
             )
         )
-        return {row[0]: row[1] for row in result.all()}
+        return {row[0]: (row[1], row[2]) for row in result.all()}
 
     async def get_upload_snapshot(
         self,

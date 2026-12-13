@@ -63,6 +63,8 @@
             description: 'Первые сохранённые подтверждения доставки в истории выбранного пользователя журнала; для всех пользователей — во всей истории. Учитываются подтверждения, попавшие в выбранный период.' }
     ];
     var selectedUserId = null;
+    var selectedGeoKey = 'all';
+    var geosLoaded = false;
     var snapshot;
     var currentUser;
     var detailsWindow;
@@ -70,8 +72,8 @@
     var resizeTimer;
     var liveTimer;
     var liveSnapshot = null;
-    var requests = { summary: null, live: null, users: null };
-    var revisions = { summary: 0, live: 0, users: 0 };
+    var requests = { summary: null, live: null, users: null, geos: null };
+    var revisions = { summary: 0, live: 0, users: 0, geos: 0 };
     var summaryBusy = false;
     var usersLoaded = false;
     var disposed = false;
@@ -406,8 +408,8 @@
         clearSummary();
         clearLive();
         setSummaryLoading(false);
-        $('#dashboard-options-error, #dashboard-live-error').prop('hidden', true);
-        $('#dashboard-options-state').empty();
+        $('#dashboard-options-error, #dashboard-live-error, #dashboard-geo-error').prop('hidden', true);
+        $('#dashboard-options-state, #dashboard-geo-state').empty();
         ['#dashboard-start', '#dashboard-end'].forEach(function (selector) {
             var picker = $(selector).data('kendoDateTimePicker');
             if (picker) picker.enable(false);
@@ -419,6 +421,13 @@
             userPicker.value('');
             userPicker.enable(false);
         }
+        var geoPicker = $('#dashboard-geo').data('kendoDropDownList');
+        if (geoPicker) {
+            geoPicker.close();
+            geoPicker.dataSource.data([]);
+            geoPicker.enable(false);
+        }
+        $('#dashboard-geo-retry').data('kendoButton').enable(false);
         $('#dashboard-apply').data('kendoButton').enable(false);
         showError(error);
         $('#dashboard-login').prop('hidden', false).text(error.kind === 'auth' ? 'Войти заново' : 'Обновить страницу')
@@ -457,20 +466,70 @@
         resizeCharts();
     }
 
+    function selectedGeo() {
+        return {
+            geo: selectedGeoKey.indexOf('geo:') === 0 ? selectedGeoKey.slice(4) : null,
+            geoMissing: selectedGeoKey === 'missing'
+        };
+    }
+
+    function geoItems(values) {
+        var items = [
+            { id: 'all', name: 'Все GEO' },
+            { id: 'missing', name: 'Без GEO' }
+        ];
+        values.forEach(function (value) {
+            items.push({ id: 'geo:' + value, name: value });
+        });
+        if (selectedGeoKey.indexOf('geo:') === 0 &&
+                !items.some(function (item) { return item.id === selectedGeoKey; })) {
+            items.push({ id: selectedGeoKey, name: selectedGeoKey.slice(4) });
+        }
+        return items;
+    }
+
+    function loadGeos() {
+        if (!provider || !ensureSession()) return;
+        var revision = cancelRequest('geos');
+        var picker = $('#dashboard-geo').data('kendoDropDownList');
+        picker.enable(false);
+        $('#dashboard-geo-error').prop('hidden', true);
+        $('#dashboard-geo-state').text('Загрузка списка…');
+        requests.geos = provider.geos({ userId: selectedUserId });
+        requests.geos.promise.then(function (data) {
+            if (!requestCurrent('geos', revision) || !ensureSession()) return;
+            picker.dataSource.data(geoItems(data.values));
+            picker.value(selectedGeoKey);
+            geosLoaded = true;
+        }).catch(function (error) {
+            if (!requestCurrent('geos', revision) || error.kind === 'aborted' || handleAuthError(error)) return;
+            geosLoaded = false;
+            picker.dataSource.data(geoItems([]));
+            picker.value(selectedGeoKey);
+            $('#dashboard-geo-error').prop('hidden', false).find('span')
+                .text('Список GEO: ' + error.message);
+        }).finally(function () {
+            if (!requestCurrent('geos', revision)) return;
+            requests.geos = null;
+            $('#dashboard-geo-state').empty();
+            if (!authBlocked && !disposed) picker.enable(true);
+        });
+    }
+
     function refreshLive(force) {
         if (!provider || !ensureSession() || (requests.live && !force)) return;
         var revision = cancelRequest('live');
         $('#dashboard-live').attr({ 'aria-busy': 'true', 'data-state': 'loading' });
         $('#dashboard-live-error').prop('hidden', true);
         if (!liveSnapshot) $('#dashboard-live-updated').text('Загрузка…');
-        requests.live = provider.live({ userId: selectedUserId });
+        requests.live = provider.live($.extend({ userId: selectedUserId }, selectedGeo()));
         requests.live.promise.then(function (data) {
             if (!requestCurrent('live', revision) || !ensureSession()) return;
             liveSnapshot = data;
             ['available', 'active', 'paused', 'banned'].forEach(function (key) {
                 $('#dashboard-live-' + key).text(number(data[key]));
             });
-            $('#dashboard-live-updated').text('Обновлено ' + displayDate(data.asOf) + ' UTC');
+            $('#dashboard-live-updated').text('Обновлено ' + displayDate(data.asOf) + ' UTC · ' + api.geoLabel(selectedGeo()));
             $('#dashboard-live').attr('data-state', 'ready');
         }).catch(function (error) {
             if (!requestCurrent('live', revision) || error.kind === 'aborted' || handleAuthError(error)) return;
@@ -491,21 +550,35 @@
         if (currentUser.is_superuser && !usersLoaded && !requests.users) loadUsers();
         var userPicker = $('#dashboard-user').data('kendoDropDownList');
         var userId = userPicker ? userPicker.value() || null : null;
-        var changedScope = String(userId) !== String(selectedUserId);
+        var geoPicker = $('#dashboard-geo').data('kendoDropDownList');
+        var changedUser = String(userId) !== String(selectedUserId);
+        if (changedUser) {
+            cancelRequest('geos');
+            geosLoaded = false;
+            geoPicker.dataSource.data([
+                { id: 'all', name: 'Все GEO' },
+                { id: 'missing', name: 'Без GEO' }
+            ]);
+            geoPicker.value('all');
+        }
+        var geoKey = geoPicker.value() || 'all';
+        var changedScope = changedUser || geoKey !== selectedGeoKey;
         if (changedScope) {
             selectedUserId = userId;
+            selectedGeoKey = geoKey;
             cancelRequest('summary');
             cancelRequest('live');
             clearSummary();
             clearLive();
         }
+        if (changedUser || forceLive || (!geosLoaded && !requests.geos)) loadGeos();
         var next;
         try {
-            next = api.validateRange({
+            next = api.validateRange($.extend({
                 startAt: readDate('#dashboard-start', false),
                 endAt: readDate('#dashboard-end', true),
                 userId: selectedUserId
-            }, new Date());
+            }, selectedGeo()), new Date());
         } catch (error) {
             cancelRequest('summary');
             summaryKey = null;
@@ -586,15 +659,19 @@
                 var now = new Date();
                 var data = mock.build($.extend({}, query, { currentUser: demoUser, now: now }));
                 data.generatedAt = now.toISOString();
+                data.scopeLabel += ' · ' + api.geoLabel(query);
                 return data;
             }); },
             live: function (query) { return local(function () {
                 var now = new Date();
                 var users = mock.createUsers(demoUser);
                 var owner = users.filter(function (user) { return user.id === query.userId; })[0];
-                return $.extend(mock.live({ currentUser: demoUser, userId: query.userId, now: now }), {
+                return $.extend(mock.live($.extend({}, query, { currentUser: demoUser, now: now })), {
                     asOf: now.toISOString(), scopeLabel: owner ? owner.name : currentUser.is_superuser ? 'Все пользователи' : users[0].name
                 });
+            }); },
+            geos: function (query) { return local(function () {
+                return mock.geos($.extend({}, query, { currentUser: demoUser, now: new Date() }));
             }); },
             users: function () { return local(function () { return mock.createUsers(demoUser); }); }
         };
@@ -641,8 +718,15 @@
             });
             $('#dashboard-apply').kendoButton({ icon: 'reload', click: function () { refresh(true); } });
             $('#dashboard-options-retry').kendoButton({ click: loadUsers });
+            $('#dashboard-geo-retry').kendoButton({ click: loadGeos });
             $('#dashboard-live-retry').kendoButton({ click: function () { refreshLive(true); } });
             $('#dashboard-login').kendoButton();
+            $('#dashboard-geo').kendoDropDownList({
+                dataSource: geoItems([]), dataTextField: 'name', dataValueField: 'id',
+                value: 'all', filter: 'contains',
+                template: '#: name #', valueTemplate: '#: name #',
+                change: function () { refresh(); }
+            });
             if (currentUser.is_superuser) {
                 $('#dashboard-user-filter').prop('hidden', false);
                 $('#dashboard-user').kendoDropDownList({

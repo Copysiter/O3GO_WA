@@ -19,6 +19,8 @@ from app.schemas.stats import (
     StatsCoverage,
     StatsCoverageGroup,
     StatsCoverageState,
+    StatsGeoOptions,
+    StatsGeoQuery,
     StatsLive,
     StatsLiveQuery,
     StatsMetrics,
@@ -75,9 +77,15 @@ def _user_scope(owner: User) -> StatsScope:
 
 class StatsService:
     @staticmethod
-    def _summary_statement(*, scoped: bool) -> TextualSelect:
+    def _summary_statement(
+        *, scoped: bool, geo: bool = False, geo_missing: bool = False,
+    ) -> TextualSelect:
         # Only fixed predicates vary; request values remain bind parameters.
         log_scope = "AND l.user_id = :scope_user_id" if scoped else ""
+        if geo:
+            log_scope += " AND l.geo = :geo"
+        elif geo_missing:
+            log_scope += " AND (l.geo IS NULL OR l.geo = '')"
         sql = """
 WITH
 lifecycle_buckets AS MATERIALIZED (
@@ -256,6 +264,10 @@ SELECT statement_timestamp() AS generated_at,
             bindparam("effective_end_at", type_=DateTime(timezone=True)),
             bindparam("granularity", type_=String()),
         )
+        if geo:
+            statement = statement.bindparams(
+                bindparam("geo", type_=String(32)),
+            )
         if scoped:
             statement = statement.bindparams(
                 bindparam("scope_user_id", type_=Integer()),
@@ -266,8 +278,19 @@ SELECT statement_timestamp() AS generated_at,
         )
 
     @staticmethod
-    def _live_statement(*, scoped: bool) -> TextualSelect:
-        account_scope = "WHERE a.user_id = :scope_user_id" if scoped else ""
+    def _live_statement(
+        *, scoped: bool, geo: bool = False, geo_missing: bool = False,
+    ) -> TextualSelect:
+        predicates = []
+        if scoped:
+            predicates.append("a.user_id = :scope_user_id")
+        if geo:
+            predicates.append("a.geo = :geo")
+        elif geo_missing:
+            predicates.append("(a.geo IS NULL OR a.geo = '')")
+        account_scope = (
+            "WHERE " + " AND ".join(predicates) if predicates else ""
+        )
         statement = text("""
 WITH p AS (
     SELECT statement_timestamp() AS as_of
@@ -295,6 +318,10 @@ SELECT p.as_of, c.*,
        c.total - c.available - c.active - c.paused - c.banned AS other
 FROM counts c CROSS JOIN p
 """.format(account_scope=account_scope))
+        if geo:
+            statement = statement.bindparams(
+                bindparam("geo", type_=String(32)),
+            )
         if scoped:
             statement = statement.bindparams(
                 bindparam("scope_user_id", type_=Integer()),
@@ -417,8 +444,16 @@ FROM counts c CROSS JOIN p
         }
         if scoped:
             params["scope_user_id"] = scope.user_id
+        scope = scope.model_copy(update={
+            "geo": query.geo, "geo_missing": query.geo_missing,
+        })
+        if query.geo is not None:
+            params["geo"] = query.geo
         result = await db.execute(
-            self._summary_statement(scoped=scoped), params,
+            self._summary_statement(
+                scoped=scoped, geo=query.geo is not None,
+                geo_missing=query.geo_missing,
+            ), params,
         )
         return self._build_summary(
             result.mappings().one(), period, scope,
@@ -432,11 +467,54 @@ FROM counts c CROSS JOIN p
             db, current_user=current_user, query=query,
         )
         scoped = scope.user_id is not None
-        params = {"scope_user_id": scope.user_id} if scoped else {}
-        result = await db.execute(self._live_statement(scoped=scoped), params)
+        scope = scope.model_copy(update={
+            "geo": query.geo, "geo_missing": query.geo_missing,
+        })
+        params: dict[str, Any] = (
+            {"scope_user_id": scope.user_id} if scoped else {}
+        )
+        if query.geo is not None:
+            params["geo"] = query.geo
+        result = await db.execute(
+            self._live_statement(
+                scoped=scoped, geo=query.geo is not None,
+                geo_missing=query.geo_missing,
+            ), params,
+        )
         return StatsLive.model_validate({
             **result.mappings().one(), "scope": scope,
         })
+
+    async def get_geo_options(
+        self, db: AsyncSession, *, current_user: User, query: StatsGeoQuery,
+    ) -> StatsGeoOptions:
+        scope = await self.resolve_scope(
+            db, current_user=current_user, query=query,
+        )
+        scoped = scope.user_id is not None
+        log_scope = "AND l.user_id = :scope_user_id" if scoped else ""
+        account_scope = "AND a.user_id = :scope_user_id" if scoped else ""
+        statement = text("""
+SELECT geo
+FROM (
+    SELECT l.geo FROM log l
+    WHERE l.geo IS NOT NULL AND l.geo <> '' {log_scope}
+    UNION
+    SELECT a.geo FROM account a
+    WHERE a.geo IS NOT NULL AND a.geo <> '' {account_scope}
+) AS available
+ORDER BY geo
+""".format(log_scope=log_scope, account_scope=account_scope))
+        params: dict[str, Any] = {}
+        if scoped:
+            statement = statement.bindparams(
+                bindparam("scope_user_id", type_=Integer()),
+            )
+            params["scope_user_id"] = scope.user_id
+        result = await db.execute(
+            statement.columns(geo=String(32)), params,
+        )
+        return StatsGeoOptions(scope=scope, values=list(result.scalars()))
 
     @staticmethod
     def resolve_period(
@@ -473,7 +551,7 @@ FROM counts c CROSS JOIN p
 
     @staticmethod
     async def resolve_scope(
-        db: AsyncSession, *, current_user: User, query: StatsLiveQuery,
+        db: AsyncSession, *, current_user: User, query: StatsGeoQuery,
     ) -> StatsScope:
         """Use only the authenticated actor; never look up a forbidden
         user ID.
