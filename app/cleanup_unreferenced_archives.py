@@ -1,10 +1,12 @@
 """Remove unreferenced root archives, never account rows.
 
-Default: dry-run. Apply requires stopped uploaders/background file writers and
---apply --writers-stopped. A PostgreSQL SHARE table lock prevents account writes
-throughout the apply scan and deletion; it cannot prevent filesystem writers.
+Default: dry-run. --apply only considers files whose mtime AND ctime are at
+least 15 minutes old. Stopped writers are no longer required, but uploads or
+DB writes delayed beyond that window still risk losing an unreferenced file.
+A PostgreSQL SHARE table lock prevents account writes throughout the apply
+scan and deletion; it cannot prevent filesystem writers.
 Recovery candidates (same prefix as a missing account archive) are kept unless
---include-recovery-candidates is explicitly supplied. No age/status/user filter.
+--include-recovery-candidates is explicitly supplied. No account age/status/user filter.
 """
 from __future__ import annotations
 
@@ -14,6 +16,7 @@ import json
 import os
 import stat
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,12 +29,25 @@ from app.missing_files import DEFAULT_UPLOAD_DIR, SCAN_BATCH_SIZE, _file_prefix
 from app.utils.account_files import account_file_exists
 
 
+MIN_FILE_AGE_NS = 15 * 60 * 1_000_000_000
+
+
+def age_cutoff_ns():
+    return time.time_ns() - MIN_FILE_AGE_NS
+
+
+def old_enough(info, cutoff_ns):
+    # ctime is metadata-change time, not creation time on Linux.
+    return max(info.st_mtime_ns, info.st_ctime_ns) <= cutoff_ns
+
+
 @dataclass
 class Summary:
     checked_accounts: int = 0
     archives: int = 0
     unreferenced: int = 0
     recovery_kept: int = 0
+    recent_kept: int = 0
     candidates: int = 0
     candidate_bytes: int = 0
     deleted: int = 0
@@ -81,7 +97,9 @@ def unlink_unchanged(directory, fd, name, expected):
         current = os.stat(name, dir_fd=fd, follow_symlinks=False)
     except FileNotFoundError:
         return False
-    if not stat.S_ISREG(current.st_mode) or identity(current) != identity(expected):
+    if (not stat.S_ISREG(current.st_mode)
+            or identity(current) != identity(expected)
+            or not old_enough(current, age_cutoff_ns())):
         return False
     try:
         os.unlink(name, dir_fd=fd)
@@ -95,6 +113,8 @@ async def process(db, directory: Path, summary: Summary, *, apply=False,
     from app.crud.account import account
 
     directory = directory.resolve(strict=True)
+    # Freeze the selection boundary: files must already be old at scan start.
+    cutoff_ns = age_cutoff_ns()
     # The caller owns the transaction. No commits or account mutations here.
     if apply:
         await db.execute(text("SET LOCAL lock_timeout = '5s'"))
@@ -116,6 +136,9 @@ async def process(db, directory: Path, summary: Summary, *, apply=False,
     summary.unreferenced = len(unreferenced)
     candidates = []
     for name in unreferenced:
+        if not old_enough(files[name], cutoff_ns):
+            summary.recent_kept += 1
+            continue
         if not include_recovery_candidates and _file_prefix(name) in missing_prefixes:
             summary.recovery_kept += 1
             continue
@@ -174,7 +197,8 @@ def print_summary(summary):
     print(f"Проверено аккаунтов с непустым file_name: {summary.checked_accounts}")
     print(f"Обычных архивов .tar.gz в корне каталога: {summary.archives}")
     print(f"Архивов без ссылок (с учётом путей и символьных ссылок): {summary.unreferenced}")
-    print(f"Сохранено возможных вариантов восстановления: {summary.recovery_kept}")
+    print(f"Сохранено свежих файлов (mtime или ctime моложе 15 минут): {summary.recent_kept}")
+    print(f"Сохранено возможных вариантов восстановления среди старых файлов: {summary.recovery_kept}")
     print(f"Кандидатов на удаление: {summary.candidates}")
     print(f"Размер кандидатов: {summary.candidate_bytes} байт ({summary.candidate_bytes / 1024**3:.2f} ГиБ)")
     print(f"Фактически удалено файлов: {summary.deleted}")
@@ -190,16 +214,17 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="Только проверка (по умолчанию).")
     mode.add_argument("--apply", action="store_true", help="Удалять архивы без ссылок. Необратимо.")
-    parser.add_argument("--writers-stopped", action="store_true", help="Подтверждаю остановку загрузок и всех процессов, меняющих архивы.")
+    parser.add_argument("--writers-stopped", action="store_true", help="Устаревший необязательный флаг для совместимости; не отключает порог 15 минут.")
     parser.add_argument("--include-recovery-candidates", action="store_true", help="Удалять также возможные варианты восстановления отсутствующих архивов.")
     parser.add_argument("--upload-dir", type=Path, default=DEFAULT_UPLOAD_DIR)
     parser.add_argument("--details", action="store_true", help="Вывести имена и действия в JSON.")
     args = parser.parse_args(argv)
-    if args.apply and not args.writers_stopped:
-        parser.error("Для --apply остановите API и остальные процессы записи файлов, затем укажите --writers-stopped.")
     summary = Summary()
     code = 0
     print("Режим: " + ("УДАЛЕНИЕ" if args.apply else "проверка без изменений"), flush=True)
+    print("Удаляются только файлы, у которых mtime и ctime не новее 15 минут назад.", flush=True)
+    if args.apply:
+        print("Внимание: запись в account блокируется на время очистки. Порог 15 минут не исключает риск при длительных загрузках/задержках БД.", flush=True)
     try:
         directory = args.upload_dir.expanduser().resolve(strict=True)
         print(f"Каталог: {directory}", flush=True)
