@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.settings import settings
 from app.lifespan import lifespan
+from app.api.health import router as health_router
 from app.middlewares.logging import LoggingMiddleware
 
 
@@ -42,6 +43,8 @@ def init_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    app_.include_router(health_router)
 
     # app_.add_middleware(LoggingMiddleware)
     app_.include_router(api_router, prefix=API_PREFIX)
