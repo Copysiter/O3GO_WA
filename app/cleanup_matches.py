@@ -1,10 +1,12 @@
-"""Archive BANNED accounts listed by archive filename; retain database history.
+"""Archive accounts of any status listed by archive filename; retain history.
 
     docker compose exec -T api python /app/cleanup_matches.py --matches - < matches.txt
     docker compose exec -T api python /app/cleanup_matches.py --matches - --apply < matches.txt
 
 Default is read-only. --apply requires no interactive confirmation. No age
-filter: only BANNED and exact archive filenames from the supplied list qualify.
+or status filter: exact archive filenames from the supplied list qualify.
+ACTIVE and AVAILABLE accounts are included. Existing ARCHIVED accounts are
+cleaned too; sessions/messages retain their existing statuses and history.
 Pending cleanup from a previous invocation of this script is resumable by audit.
 """
 from __future__ import annotations
@@ -74,7 +76,7 @@ def eligible(names):
         Log.account_id == Account.id, resume_log_match(names),
     ).exists()
     return or_(
-        and_(Account.status == AccountStatus.BANNED, Account.file_name.in_(names)),
+        Account.file_name.in_(names),
         and_(Account.status == AccountStatus.ARCHIVED, previous_run,
              or_(Account.file_name.is_not(None), Account.profile_file_name.is_not(None))),
     )
@@ -84,9 +86,9 @@ async def process(db, names: list[str], summary: Summary, *, apply: bool) -> Non
     for offset in range(0, len(names), 200):
         group = names[offset:offset + 200]
         # Separate lookups keep the archive filename predicate indexable;
-        # do not evaluate a correlated audit lookup for every BANNED row.
+        # do not evaluate a correlated audit lookup for every account.
         new_accounts = select(Account.id, Account.file_name).where(
-            Account.status == AccountStatus.BANNED, Account.file_name.in_(group),
+            Account.file_name.in_(group),
         )
         pending_accounts = select(Account.id, Account.file_name).join(
             Log, Log.account_id == Account.id,
@@ -99,7 +101,7 @@ async def process(db, names: list[str], summary: Summary, *, apply: bool) -> Non
         )).all()
         summary.candidates += len(rows)
         matched = {row.file_name for row in rows}
-        # Includes absent accounts and non-BANNED accounts; neither is deleted.
+        # Names with no matching accounts do not cause any file deletion.
         summary.names_without_candidates += len(set(group) - matched)
         await db.commit()  # Read transaction only; also bounds the dry-run scan.
         if not apply:
@@ -107,8 +109,8 @@ async def process(db, names: list[str], summary: Summary, *, apply: bool) -> Non
         ids = [row.id for row in rows]
         for start in range(0, len(ids), 100):
             selected_ids = ids[start:start + 100]
-            # Recheck both status AND filename under a lock. A concurrently
-            # allocated/reuploaded account must not be archived by stale input.
+            # Recheck filenames/retry eligibility under a lock. Concurrently
+            # locked accounts are skipped; a changed status alone is not excluded.
             batch = (await db.execute(select(
                 Account.id, Account.status, Account.user_id, Account.geo,
                 Account.file_name, Account.profile_file_name,
@@ -117,11 +119,19 @@ async def process(db, names: list[str], summary: Summary, *, apply: bool) -> Non
             summary.skipped += len(selected_ids) - len(batch)
             changed = 0
             for row in batch:
-                if row.status != AccountStatus.BANNED:
+                if row.status != AccountStatus.ARCHIVED:
+                    await db.execute(update(Account).where(Account.id == row.id).values(
+                        status=AccountStatus.ARCHIVED,
+                    ))
+                    changed += 1
+                elif row.file_name not in group or await db.scalar(select(
+                    select(Log.id).where(
+                        Log.account_id == row.id, resume_log_match([row.file_name]),
+                    ).exists()
+                )):
                     continue
-                await db.execute(update(Account).where(Account.id == row.id).values(
-                    status=AccountStatus.ARCHIVED,
-                ))
+                # Also enroll previously archived accounts in this script's
+                # retry audit before cleanup can clear their archive filename.
                 await log_service.record(
                     db, event="account.status", source="cli",
                     geo=row.geo,
@@ -132,7 +142,6 @@ async def process(db, names: list[str], summary: Summary, *, apply: bool) -> Non
                              "profile_file_name": row.profile_file_name},
                     commit=False,
                 )
-                changed += 1
             summary.commit_unknown = True
             await db.commit()
             summary.commit_unknown = False
@@ -156,8 +165,8 @@ def print_summary(summary: Summary, *, apply: bool) -> None:
         ("Уникальных имён архивов", summary.unique_names),
         ("Повторов в списке", summary.entries - summary.unique_names),
         ("Подходящих аккаунтов при поиске (включая повторную очистку)", summary.candidates),
-        ("Переведено BANNED → ARCHIVED (commit подтверждён)", summary.archived),
-        ("Возобновлена очистка аккаунтов прошлого запуска", summary.resumed),
+        ("Переведено в ARCHIVED (commit подтверждён)", summary.archived),
+        ("Направлено на очистку уже архивированных аккаунтов", summary.resumed),
         ("Пропущено: аккаунт изменился или занят", summary.skipped),
         ("Имён без подходящей ссылки file_name при поиске", summary.names_without_candidates),
         ("Реально удалено архивов этим запуском", summary.files.archives_deleted),
@@ -193,6 +202,8 @@ def main(argv=None) -> int:
     mode.add_argument("--apply", action="store_true", help="Выполнить архивирование и удаление файлов.")
     mode.add_argument("--dry-run", action="store_true", help="Только проверка (по умолчанию).")
     args = parser.parse_args(argv)
+    print("Обрабатываются все статусы, включая ACTIVE и AVAILABLE. "
+          "С --apply удаляются архивы и профили; статусы сессий не меняются.")
     summary = Summary()
     exit_code = 0
     try:
