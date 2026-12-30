@@ -206,6 +206,7 @@ window.initGrid = function() {
                     },
                 },
             },
+            filterMenuInit: function (e) { window.accountDateFilters.init(e); },
             dataBinding: function (e) {
                 clearTimeout(timer);
             },
@@ -568,14 +569,12 @@ window.initGrid = function() {
                 },
                 {
                     field: 'created_at',
-                    title: 'Created',
-                    filterable: false,
-                    format: '{0: yyyy-MM-dd HH:mm:ss}',
+                    title: 'Created (UTC)',
+                    template: item => window.accountDateFilters.format(item.created_at),
                 }, {
                     field: 'updated_at',
-                    title: 'Updated',
-                    filterable: false,
-                    format: '{0: yyyy-MM-dd HH:mm:ss}',
+                    title: 'Updated (UTC)',
+                    template: item => window.accountDateFilters.format(item.updated_at),
                 },
                 {},
             ])

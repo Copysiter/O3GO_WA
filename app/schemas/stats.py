@@ -126,6 +126,9 @@ class StatsMetrics(StatsModel):
     session_errors: StatsCount | None
     auto_finished: StatsCount | None
     accounts_uploaded: StatsCount | None
+    uploads_reg: StatsCount | None
+    uploads_load: StatsCount | None
+    uploads_hash: StatsCount | None
     accounts_created: StatsCount | None
     accounts_updated: StatsCount | None
     account_file_delete_errors: StatsCount | None
@@ -144,6 +147,7 @@ class StatsCoverageGroup(StatsModel):
 
     Recorded means retained data is countable, including zero events.
     Partial with missing_operation_id masks the affected error group/period.
+    Missing upload snapshots affect only the three script counts.
     """
 
     from_at: UTCDateTime | None = Field(
@@ -162,6 +166,7 @@ class StatsCoverage(StatsModel):
     account_errors: StatsCoverageGroup
     session_errors: StatsCoverageGroup
     account_events: StatsCoverageGroup
+    upload_scripts: StatsCoverageGroup
     account_file_upload_errors: StatsCoverageGroup
     account_file_delete_errors: StatsCoverageGroup
 

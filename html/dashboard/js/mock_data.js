@@ -9,7 +9,8 @@
         'opened', 'finished', 'sessionBans', 'accountBans', 'sent',
         'delivered', 'undelivered', 'failed', 'accountErrors', 'sessionErrors',
         'autoFinished', 'accountsUploaded', 'accountsCreated', 'accountsUpdated',
-        'accountFileDeleteErrors', 'accountFileUploadErrors', 'closed'
+        'accountFileDeleteErrors', 'accountFileUploadErrors', 'closed',
+        'uploadsReg', 'uploadsLoad', 'uploadsHash'
     ];
 
     var GEO_VALUES = ['RU', 'KZ', 'UZ', null];
@@ -141,7 +142,13 @@
         // Independent archive and account facts, not stages of a conversion funnel.
         // A separate seed keeps the established message and lifecycle histories intact.
         var accountSeed = hash(JSON.stringify([userId, date, hour, 'account-events']));
-        counts.accountsUploaded = countEvents(1 + accountSeed % 9, from, to);
+        var uploads = 1 + accountSeed % 9;
+        counts.accountsUploaded = countEvents(uploads, from, to);
+        // Partition the same hourly file events, including clipped hours.
+        var even = countEvents(uploads, from, to, 2);
+        counts.uploadsHash = countEvents(uploads, from, to, 4);
+        counts.uploadsLoad = even - counts.uploadsHash;
+        counts.uploadsReg = counts.accountsUploaded - even;
         counts.accountsCreated = countEvents(1 + (accountSeed >>> 8) % 11, from, to);
         counts.accountsUpdated = countEvents(1 + (accountSeed >>> 16) % 13, from, to);
         counts.accountFileUploadErrors = countEvents((accountSeed >>> 4) % 3, from, to);
@@ -258,7 +265,7 @@
         }
         var coverage = {};
         ['lifecycle', 'messageEvents', 'accountErrors', 'sessionErrors', 'accountEvents',
-            'accountFileUploadErrors', 'accountFileDeleteErrors'].forEach(function (group) {
+            'accountFileUploadErrors', 'accountFileDeleteErrors', 'uploadScripts'].forEach(function (group) {
             coverage[group] = { from: null, currentState: 'recorded', previousState: 'recorded',
                 currentReason: null, previousReason: null };
         });

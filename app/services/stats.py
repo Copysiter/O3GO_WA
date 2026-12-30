@@ -35,7 +35,7 @@ from app.schemas.stats import (
 _UTC_DATETIME = TypeAdapter(UTCDateTime)
 _COVERAGE_GROUPS = (
     "lifecycle", "message_events", "account_errors", "session_errors",
-    "account_events", "account_file_upload_errors",
+    "account_events", "upload_scripts", "account_file_upload_errors",
     "account_file_delete_errors",
 )
 _ERROR_GROUPS = (
@@ -93,6 +93,23 @@ lifecycle_buckets AS MATERIALIZED (
                 THEN 'current' ELSE 'previous' END AS period,
            date_trunc(:granularity, l.created_at AT TIME ZONE 'UTC')
                AT TIME ZONE 'UTC' AS key,
+           CASE WHEN l.event IN ('account.create', 'account.update')
+                     AND l.source = 'ext_api'
+                     AND l.context ->> 'action' = 'account.upload'
+                THEN CASE
+                    -- JSON null is a known empty field. Absent keys mean
+                    -- this upload predates the snapshot or lost its details.
+                    WHEN (l.context -> 'details' -> 'account'
+                          ?& ARRAY['info_7', 'file_name']) IS NOT TRUE
+                        THEN 'missing'
+                    WHEN l.context -> 'details' -> 'account' ->> 'file_name'
+                             ~ '[^[:space:]]'
+                     AND l.context -> 'details' -> 'account' ->> 'info_7'
+                             IN ('reg', 'load', 'hash')
+                        THEN l.context -> 'details' -> 'account' ->> 'info_7'
+                END
+           END AS upload_script,
+           COUNT(*) AS bucket_size,
            COUNT(*) FILTER (WHERE l.event = 'session.create'
                             AND l.status = 'active') AS opened,
            COUNT(*) FILTER (WHERE l.event = 'session.status'
@@ -124,7 +141,7 @@ lifecycle_buckets AS MATERIALIZED (
           OR l.event IN ('account.file.upload', 'account.create',
                         'account.update')
       )
-    GROUP BY 1, 2
+    GROUP BY 1, 2, 3
 ),
 message_first AS MATERIALIZED (
     SELECT l.message_id,
@@ -219,6 +236,9 @@ counters AS (
     SELECT period, key, 'accounts_uploaded', accounts_uploaded
     FROM lifecycle_buckets WHERE accounts_uploaded > 0
     UNION ALL
+    SELECT period, key, 'uploads_' || upload_script, bucket_size
+    FROM lifecycle_buckets WHERE upload_script IN ('reg', 'load', 'hash')
+    UNION ALL
     SELECT period, key, 'accounts_created', accounts_created
     FROM lifecycle_buckets WHERE accounts_created > 0
     UNION ALL
@@ -250,6 +270,10 @@ gap_counts AS (
       AND l.created_at >= :previous_start
       AND l.created_at < :effective_end_at
     GROUP BY 1, l.event
+    UNION ALL
+    SELECT period, 'upload_scripts', SUM(bucket_size)
+    FROM lifecycle_buckets WHERE upload_script = 'missing'
+    GROUP BY period
 )
 SELECT statement_timestamp() AS generated_at,
        COALESCE((SELECT jsonb_agg(to_jsonb(c)
@@ -334,22 +358,27 @@ FROM counts c CROSS JOIN p
 
     @staticmethod
     def _coverage_state(
-        gap: bool,
+        group: str, gaps: set[str],
     ) -> tuple[StatsCoverageState, str | None]:
-        if gap:
+        if group in gaps:
+            if group == "upload_scripts":
+                return "partial", "missing_upload_snapshot"
             return "partial", "missing_operation_id"
         return "recorded", None
 
     @staticmethod
-    def _mask_error_gaps(
+    def _mask_gaps(
         values: Mapping[str, Any], gaps: set[str],
     ) -> StatsMetrics:
-        # Identifiable operations are only a subtotal when the period has a
-        # gap. Mask that error group in every bucket of the affected period.
+        # A partial subtotal must not be presented as a complete count.
         masked = dict(values)
         for group in _ERROR_GROUPS:
             if group in gaps:
                 masked[group] = None
+        if "upload_scripts" in gaps:
+            masked.update(
+                uploads_reg=None, uploads_load=None, uploads_hash=None,
+            )
         return StatsMetrics.model_validate(masked)
 
     @classmethod
@@ -387,14 +416,14 @@ FROM counts c CROSS JOIN p
                 gaps[gap["period"]].add(gap["metric_group"])
 
         totals = {
-            name: cls._mask_error_gaps(values, gaps[name])
+            name: cls._mask_gaps(values, gaps[name])
             for name, values in raw_totals.items()
         }
         trend = []
         for key in sorted(points):
             point = points[key]
             values = {name: point[name] for name in StatsMetrics.model_fields}
-            masked = cls._mask_error_gaps(values, gaps["current"])
+            masked = cls._mask_gaps(values, gaps["current"])
             trend.append(StatsTrendPoint(
                 **masked.model_dump(), key=key,
                 from_at=point["from_at"], to_at=point["to_at"],
@@ -403,10 +432,10 @@ FROM counts c CROSS JOIN p
         coverage = {}
         for group in _COVERAGE_GROUPS:
             current, current_reason = cls._coverage_state(
-                group in gaps["current"],
+                group, gaps["current"],
             )
             previous, previous_reason = cls._coverage_state(
-                group in gaps["previous"],
+                group, gaps["previous"],
             )
             coverage[group] = StatsCoverageGroup.model_validate({
                 "from": None, "current_state": current,

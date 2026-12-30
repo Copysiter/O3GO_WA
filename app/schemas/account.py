@@ -271,10 +271,12 @@ class AccountFilter(Filter):
 
     created_at: datetime | None = None
     created_at__gte: datetime | None = None
+    created_at__lt: datetime | None = None
     created_at__lte: datetime | None = None
 
     updated_at: datetime | None = None
     updated_at__gte: datetime | None = None
+    updated_at__lt: datetime | None = None
     updated_at__lte: datetime | None = None
 
     info_1: str | None = None

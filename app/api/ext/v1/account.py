@@ -464,7 +464,12 @@ async def upload_archive(
             account_id=account_values["id"],
             user_id=actor_id,
             status=account_values.get("status"),
-            context=log_service.operation_context(audit),
+            context=log_service.operation_context(audit, details={
+                "account": {
+                    "info_7": account_values.get("info_7"),
+                    "file_name": account_values["file_name"],
+                },
+            }),
             commit=False,
         )
         set_stage("prepare_response")

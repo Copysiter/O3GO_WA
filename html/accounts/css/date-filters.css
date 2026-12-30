@@ -1,0 +1,7 @@
+.account-date-filter .account-custom-range:not([hidden]) {
+    display: contents;
+}
+
+.account-date-filter [role="alert"]:empty {
+    display: none;
+}

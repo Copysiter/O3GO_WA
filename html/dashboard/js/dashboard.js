@@ -17,17 +17,32 @@
         accountErrors: { label: 'account.error', color: 'error' },
         sessionErrors: { label: 'session.error', color: 'error' },
         accountsUploaded: { label: 'Загружено аккаунтов', color: 'primary' },
+        uploadsReg: { label: 'Загружено reg', color: 'primary' },
+        uploadsLoad: { label: 'Загружено load', color: 'primary' },
+        uploadsHash: { label: 'Загружено hash', color: 'primary' },
         accountsCreated: { label: 'Сохранено аккаунтов в БД', color: 'success' },
         accountsUpdated: { label: 'Обновлено аккаунтов в БД', color: 'warning' },
         accountFileDeleteErrors: { label: 'account.file.delete.error', color: 'primary' },
         accountFileUploadErrors: { label: 'account.file.upload.error', color: 'warning' },
         closed: { label: 'Завершено сессий (включая баны)', color: 'success' }
     };
+    function uploadMetric(key, script) {
+        return {
+            key: key, label: seriesInfo[key].label, tone: 'blue', icon: 'upload',
+            description: 'Успешные загрузки через внешний API с сохранением аккаунта в БД. ' +
+                'В момент сохранения имя архива заполнено, а Info 7 точно равно «' + script + '». ' +
+                'Повторные загрузки учитываются отдельно. Обычные правки аккаунта исключены.'
+        };
+    }
+
     var metrics = [
         { key: 'accountsUploaded', label: 'Загружено аккаунтов', tone: 'blue', icon: 'upload',
             description: 'Успешные загрузки основного архива из внешнего и административного API, записанные как account.file.upload. ' +
                 'Считаются операции, включая повторные загрузки, а не уникальные аккаунты. Профиль не учитывается. ' +
                 'Факт загрузки независим от сохранения аккаунта в БД; последующий сбой профиля или БД его не отменяет.' },
+        uploadMetric('uploadsReg', 'reg'),
+        uploadMetric('uploadsLoad', 'load'),
+        uploadMetric('uploadsHash', 'hash'),
         { key: 'accountsCreated', label: 'Сохранено аккаунтов в БД', tone: 'teal', icon: 'database-plus',
             description: 'Создания новых строк аккаунтов по сохранённым account.create, включая старые записи с пустым context. ' +
                 'Создание записи в БД не подтверждает загрузку файла.' },
@@ -88,6 +103,7 @@
         accountErrors: { label: 'Ошибки операций с аккаунтами в БД', keys: ['accountErrors'] },
         sessionErrors: { label: 'Сбои операций с сессиями', keys: ['sessionErrors'] },
         accountEvents: { label: 'Загрузка и сохранение аккаунтов', keys: ['accountsUploaded', 'accountsCreated', 'accountsUpdated'] },
+        uploadScripts: { label: 'Загрузки по скриптам', keys: ['uploadsReg', 'uploadsLoad', 'uploadsHash'] },
         accountFileUploadErrors: { label: 'Ошибки загрузки аккаунтов', keys: ['accountFileUploadErrors'] },
         accountFileDeleteErrors: { label: 'Ошибки удаления файлов аккаунтов', keys: ['accountFileDeleteErrors'] }
     };
@@ -319,6 +335,7 @@
 
     function coverageReason(group, previous) {
         var code = previous ? group.previousReason : group.currentReason;
+        if (code === 'missing_upload_snapshot') return 'для части загрузок в журнале нет данных об Info 7 или имени архива';
         return code === 'missing_operation_id' ? 'есть записи ошибок без идентификатора операции' :
             'события нельзя надёжно посчитать по сохранённым записям';
     }

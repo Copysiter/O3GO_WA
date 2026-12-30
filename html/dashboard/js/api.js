@@ -9,7 +9,8 @@
         ['session_errors', 'sessionErrors'], ['auto_finished', 'autoFinished'],
         ['accounts_uploaded', 'accountsUploaded'], ['accounts_created', 'accountsCreated'],
         ['accounts_updated', 'accountsUpdated'], ['account_file_delete_errors', 'accountFileDeleteErrors'],
-        ['account_file_upload_errors', 'accountFileUploadErrors'], ['closed', 'closed']
+        ['account_file_upload_errors', 'accountFileUploadErrors'], ['closed', 'closed'],
+        ['uploads_reg', 'uploadsReg'], ['uploads_load', 'uploadsLoad'], ['uploads_hash', 'uploadsHash']
     ];
     var MESSAGES = {
         auth: 'Требуется повторный вход в систему.',
@@ -232,7 +233,8 @@
                 accountErrors: mapCoverage(raw.coverage.account_errors), sessionErrors: mapCoverage(raw.coverage.session_errors),
                 accountEvents: mapCoverage(raw.coverage.account_events),
                 accountFileUploadErrors: mapCoverage(raw.coverage.account_file_upload_errors),
-                accountFileDeleteErrors: mapCoverage(raw.coverage.account_file_delete_errors) }
+                accountFileDeleteErrors: mapCoverage(raw.coverage.account_file_delete_errors),
+                uploadScripts: mapCoverage(raw.coverage.upload_scripts) }
         };
     }
 
